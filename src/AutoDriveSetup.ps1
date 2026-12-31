@@ -5,14 +5,13 @@
     Detects secondary drives (SSDs/HDDs), backs up current Registry paths, migrates
     existing user data (Downloads, Documents, Pictures, Videos, Music, Desktop) via
     Robocopy, and updates Windows User Shell Folders so future files save directly
-    to the target drive. Supports both interactive menus and silent CLI flags for
-    O.MG Plug Elite automation.
+    to the target drive. Supports both interactive menus and silent CLI flags.
 .EXAMPLE
     .\AutoDriveSetup.ps1
     Launches the interactive setup menu.
 .EXAMPLE
-    .\AutoDriveSetup.ps1 -Drive D -Mode 1 -Silent
-    Silently copies existing user folders to D:\ and redirects default paths without prompts.
+    .\AutoDriveSetup.ps1 -Mode 1 -Silent
+    Automatically selects the largest secondary drive, copies existing folders, and redirects defaults.
 #>
 
 [CmdletBinding()]
@@ -32,13 +31,13 @@ param (
     [switch]$Silent
 )
 
-# 1. Enforce Administrator privileges
+# 1. Enforce Administrator privileges and preserve CLI arguments
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Warning "Administrator privileges are required. Restarting elevated..."
+    Write-Warning "Administrator privileges are required. Requesting elevation..."
     $ArgList = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
-    if ($Drive) { $ArgList += " -Drive $Drive" }
-    if ($Mode)  { $ArgList += " -Mode $Mode" }
-    if ($Silent){ $ArgList += " -Silent" }
+    if ($Drive)  { $ArgList += " -Drive $Drive" }
+    if ($Mode)   { $ArgList += " -Mode $Mode" }
+    if ($Silent) { $ArgList += " -Silent" }
     Start-Process powershell.exe -ArgumentList $ArgList -Verb RunAs
     Exit
 }
@@ -66,7 +65,7 @@ if (-not $Drives) {
     Exit 1
 }
 
-# 3. Resolve Target Drive (via -Drive parameter or interactive prompt)
+# 3. Resolve Target Drive (-Drive flag -> Silent auto-pick largest -> Interactive menu)
 $TargetLetter = $null
 
 if ($Drive) {
@@ -77,6 +76,11 @@ if ($Drive) {
         Write-Host "[!] Specified drive '${Drive}:' was not found or is not a valid secondary drive." -ForegroundColor Red
         Exit 1
     }
+} elseif ($Silent) {
+    # Automatically select the secondary drive with the most available free space
+    $BestDrive = $Drives | Sort-Object SizeRemaining -Descending | Select-Object -First 1
+    $TargetLetter = $BestDrive.DriveLetter
+    Write-Host "[*] Silent mode auto-selected largest secondary drive: ${TargetLetter}:" -ForegroundColor Cyan
 } else {
     Write-Host "Detected Secondary Drives:" -ForegroundColor Green
     $DriveList = @()
@@ -102,18 +106,22 @@ if ($Drive) {
 $TargetRoot = "${TargetLetter}:"
 Write-Host "`n[+] Target Drive Locked: $TargetRoot\" -ForegroundColor Cyan
 
-# 4. Resolve Migration Mode (via -Mode parameter or interactive prompt)
+# 4. Resolve Migration Mode (defaults to Mode 1 if -Silent is passed without -Mode)
 if (-not $Mode) {
-    Write-Host "`nSelect Operation Mode:" -ForegroundColor Green
-    Write-Host "  [1] Copy & Redirect (Recommended) - Copies files to $TargetRoot\ and sets as default"
-    Write-Host "  [2] Move & Redirect               - Copies files, deletes originals from C:, and sets as default"
-    Write-Host "  [3] Redirect Only                 - Skips file transfer; routes all future saves to $TargetRoot\"
-    $ModeInput = Read-Host "Enter choice (1, 2, or 3)"
-    if ($ModeInput -notin @("1", "2", "3")) {
-        Write-Host "[!] Invalid mode selected. Exiting." -ForegroundColor Red
-        Exit 1
+    if ($Silent) {
+        $Mode = 1
+    } else {
+        Write-Host "`nSelect Operation Mode:" -ForegroundColor Green
+        Write-Host "  [1] Copy & Redirect (Recommended) - Copies files to $TargetRoot\ and sets as default"
+        Write-Host "  [2] Move & Redirect               - Copies files, deletes originals from C:, and sets as default"
+        Write-Host "  [3] Redirect Only                 - Skips file transfer; routes all future saves to $TargetRoot\"
+        $ModeInput = Read-Host "Enter choice (1, 2, or 3)"
+        if ($ModeInput -notin @("1", "2", "3")) {
+            Write-Host "[!] Invalid mode selected. Exiting." -ForegroundColor Red
+            Exit 1
+        }
+        $Mode = [int]$ModeInput
     }
-    $Mode = [int]$ModeInput
 }
 
 # 5. Backup current Windows User Shell Folders Registry keys
@@ -152,34 +160,28 @@ foreach ($FolderName in $IncludeFolders) {
     $SourcePath = [Environment]::ExpandEnvironmentVariables($RawSource)
     $DestPath   = "$TargetRoot\$FolderName"
 
-    # Ensure destination folder exists
     if (-not (Test-Path $DestPath)) {
         New-Item -ItemType Directory -Path $DestPath -Force | Out-Null
     }
 
-    # Perform Robocopy transfer for Mode 1 (Copy) or Mode 2 (Move)
     if ($Mode -in @(1, 2) -and (Test-Path $SourcePath) -and ($SourcePath -ne $DestPath)) {
         Write-Host "`n[*] Transferring $FolderName ($SourcePath -> $DestPath)..." -ForegroundColor Yellow
 
-        # /E = subdirs including empty, /COPY:DAT = data/attributes/timestamps, /MT:16 = 16 threads, /XJ = exclude junction points
         $RoboArgs = @("`"$SourcePath`"", "`"$DestPath`"", "/E", "/COPY:DAT", "/MT:16", "/R:2", "/W:3", "/XJ", "/NP", "/NFL", "/NDL")
         $Process = Start-Process -FilePath "robocopy.exe" -ArgumentList $RoboArgs -Wait -PassThru -NoNewWindow
 
-        # Robocopy exit codes 0-7 indicate success; >= 8 indicate failure
         if ($Process.ExitCode -ge 8) {
             Write-Host "[!] Robocopy reported errors transferring $FolderName (Exit Code: $($Process.ExitCode)). Skipping deletion/redirection for safety." -ForegroundColor Red
             $ErrorsOccurred = $true
             continue
         }
 
-        # If Mode 2 (Move), remove source contents after verified copy
         if ($Mode -eq 2) {
             Write-Host "[*] Cleaning up original files in $SourcePath..." -ForegroundColor Yellow
             Get-ChildItem -Path $SourcePath -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 
-    # Update Registry to point to the new drive
     Set-ItemProperty -Path $RegPath -Name $RegKey -Value $DestPath
     Write-Host "[+] Default '$FolderName' path set to -> $DestPath" -ForegroundColor Green
 }
