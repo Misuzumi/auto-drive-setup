@@ -1,0 +1,12 @@
+REM AutoDriveSetup: {{SCRIPT}} ({{VERSION}})
+REM Visible window, no admin, no UAC. Use only on a PC you own.
+REM Target must be unlocked. DUCKY_LANG must match the TARGET's active layout.
+DUCKY_LANG US
+DELAY 2000
+GUI r
+DELAY 800
+STRING powershell -NoProfile
+ENTER
+DELAY 3000
+STRING try{$ErrorActionPreference='Stop';[Net.ServicePointManager]::SecurityProtocol='Tls12';$z="$env:TEMP\autodrive.zip";$d="$env:TEMP\autodrive";iwr -UseBasicParsing '{{URL}}' -OutFile $z;if((Get-FileHash $z).Hash -ne '{{HASH}}'){throw 'HASH MISMATCH'};Expand-Archive $z $d -Force;Set-ExecutionPolicy -Scope Process RemoteSigned -Force;& "$d\{{SCRIPT}}"}catch{Write-Host $_ -ForegroundColor Red}
+ENTER
