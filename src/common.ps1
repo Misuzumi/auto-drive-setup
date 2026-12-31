@@ -93,9 +93,19 @@ function Get-TargetDrive {
     })
 }
 
-function Select-TargetDrive {
+function Select-TargetDrive([switch]$Auto) {
     $drives = @(Get-TargetDrive)
     if ($drives.Count -eq 0) { throw 'No secondary drive found. Connect the SSD and run again.' }
+    if ($Auto) {
+        # Use the drive already marked by AutoDrive, or the only secondary drive.
+        $pick = @($drives | Where-Object { Get-DriveMarker $_.Name })
+        if ($pick.Count -eq 0) { $pick = $drives }
+        if ($pick.Count -eq 1) {
+            Write-Host "Using drive $($pick[0].Name) `"$($pick[0].VolumeLabel)`""
+            if ($pick[0].DriveFormat -eq 'FAT32') { Write-Warning 'FAT32 cannot hold files over 4 GB.' }
+            return $pick[0]
+        }
+    }
     Write-Host "`nAvailable drives (the Windows drive is hidden):"
     for ($i = 0; $i -lt $drives.Count; $i++) {
         $d = $drives[$i]
@@ -131,7 +141,7 @@ function ConvertTo-Selection([string]$Text, [int]$Max) {
 }
 
 # Size scan that does not follow junctions or symlinks.
-function Get-FolderStats([string]$Path, [string[]]$ExcludeDir = @()) {
+function Get-FolderStats([string]$Path, [string[]]$ExcludeDir = @(), [string[]]$ExcludePath = @(), [string[]]$ExcludeFile = @()) {
     $bytes = [long]0; $cloud = 0; $repos = 0; $unreadable = 0
     $stack = New-Object System.Collections.Stack
     $stack.Push($Path)
@@ -142,10 +152,11 @@ function Get-FolderStats([string]$Path, [string[]]$ExcludeDir = @()) {
         foreach ($item in $items) {
             if ($item.PSIsContainer) {
                 if ($item.Name -eq '.git') { $repos++ }
-                if ($ExcludeDir -contains $item.Name) { continue }
+                if ($ExcludeDir -contains $item.Name -or $ExcludePath -contains $item.FullName) { continue }
                 if ("$($item.LinkType)" -in 'Junction', 'SymbolicLink') { continue }
                 $stack.Push($item.FullName)
             } else {
+                if ($ExcludeFile -contains $item.Name) { continue }
                 $bytes += $item.Length
                 # Offline or recall-on-data-access: a cloud-only placeholder.
                 if (([int]$item.Attributes -band 0x401000) -ne 0) { $cloud++ }
@@ -160,11 +171,11 @@ function Get-FolderStats([string]$Path, [string[]]$ExcludeDir = @()) {
 function Invoke-Robocopy {
     param(
         [string]$Source, [string]$Destination, [string]$LogFile,
-        [string[]]$ExcludeDir = @(), [switch]$ListOnly, [switch]$NeverOverwrite
+        [string[]]$ExcludeDir = @(), [string[]]$ExcludeFile = @(), [switch]$ListOnly, [switch]$NeverOverwrite
     )
     $a = @($Source.TrimEnd('\'), $Destination.TrimEnd('\'),
         '/E', '/COPY:DAT', '/DCOPY:DAT', '/R:1', '/W:1', '/XJ', '/FFT', '/NP', '/NDL',
-        "/UNILOG+:$LogFile", '/TEE', '/XF', 'desktop.ini', 'Thumbs.db')
+        "/UNILOG+:$LogFile", '/TEE', '/XF', 'desktop.ini', 'Thumbs.db') + $ExcludeFile
     if ($NeverOverwrite) { $a += '/XC', '/XN', '/XO' } else { $a += '/XO' }
     if (@($ExcludeDir).Count -gt 0) { $a += '/XD'; $a += $ExcludeDir }
     if ($ListOnly) { $a += '/L' }
